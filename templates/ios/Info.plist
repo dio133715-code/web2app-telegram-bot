@@ -8,6 +8,8 @@
     <string>__APP_NAME__</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>__BUNDLE_IDENTIFIER__</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -26,23 +28,6 @@
     <string>Izinkan akses galeri agar Anda dapat mengunggah file melalui halaman web.</string>
     <key>NSCameraUsageDescription</key>
     <string>Izinkan akses kamera agar Anda dapat mengunggah foto melalui halaman web.</string>
-    <key>UIApplicationSceneManifest</key>
-    <dict>
-        <key>UIApplicationSupportsMultipleScenes</key>
-        <false/>
-        <key>UISceneConfigurations</key>
-        <dict>
-            <key>UIWindowSceneSessionRoleApplication</key>
-            <array>
-                <dict>
-                    <key>UISceneConfigurationName</key>
-                    <string>Default Configuration</string>
-                    <key>UISceneDelegateClassName</key>
-                    <string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
-                </dict>
-            </array>
-        </dict>
-    </dict>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

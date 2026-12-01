@@ -5,6 +5,7 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
 
     private var webView: WKWebView!
     private let progressView = UIProgressView(progressViewStyle: .default)
+    private let loadingSpinner = UIActivityIndicatorView(style: .large)
     private let refreshControl = UIRefreshControl()
     private let offlineView = UIStackView()
     private var primaryHost: String = ""
@@ -12,11 +13,12 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = .white
         primaryHost = URL(string: AppConfig.websiteURL)?.host?.lowercased() ?? ""
 
         configureWebView()
         configureProgressBar()
+        configureSpinner()
         configureOfflineOverlay()
         loadInitialWebsite()
     }
@@ -32,6 +34,8 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        webView.isOpaque = false
+        webView.backgroundColor = .white
         webView.allowsBackForwardNavigationGestures = true
         webView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -69,6 +73,18 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
         ])
     }
 
+    private func configureSpinner() {
+        loadingSpinner.color = UIColor(hex: AppConfig.splashHexColor)
+        loadingSpinner.hidesWhenStopped = true
+        loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(loadingSpinner)
+
+        NSLayoutConstraint.activate([
+            loadingSpinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            loadingSpinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+    }
+
     private func configureOfflineOverlay() {
         offlineView.axis = .vertical
         offlineView.alignment = .center
@@ -79,11 +95,12 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
         let titleLabel = UILabel()
         titleLabel.text = "Gagal Memuat Halaman"
         titleLabel.font = UIFont.systemFont(ofSize: 20, weight: .bold)
+        titleLabel.textColor = .black
 
         let subtitleLabel = UILabel()
         subtitleLabel.text = "Periksa koneksi internet Anda lalu coba muat ulang."
         subtitleLabel.font = UIFont.systemFont(ofSize: 14)
-        subtitleLabel.textColor = .secondaryLabel
+        subtitleLabel.textColor = .darkGray
         subtitleLabel.numberOfLines = 0
         subtitleLabel.textAlignment = .center
 
@@ -111,6 +128,7 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
             return
         }
         showOffline(false)
+        loadingSpinner.startAnimating()
         webView.load(URLRequest(url: url))
     }
 
@@ -128,6 +146,7 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
             loadInitialWebsite()
         } else {
             showOffline(false)
+            loadingSpinner.startAnimating()
             webView.reload()
         }
     }
@@ -164,11 +183,13 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refreshControl.endRefreshing()
+        loadingSpinner.stopAnimating()
         showOffline(false)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         refreshControl.endRefreshing()
+        loadingSpinner.stopAnimating()
         if (error as NSError).code != NSURLErrorCancelled {
             showOffline(true)
         }
@@ -176,6 +197,7 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         refreshControl.endRefreshing()
+        loadingSpinner.stopAnimating()
         if (error as NSError).code != NSURLErrorCancelled {
             showOffline(true)
         }

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import time
 import zipfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
 import httpx
+from PIL import Image, ImageOps
 
 from services.ios_builder import IOSBuildRequest
 
@@ -29,6 +32,38 @@ class RemoteIOSBuildResult:
     signing_type: str = "unsigned"
     run_url: str = ""
     error_message: str = ""
+
+
+def _encode_icon_for_dispatch(icon_png_path: Optional[Path], max_raw_bytes: int = 40_000) -> str:
+    """Mengubah logo menjadi base64 dengan kompresi otomatis agar selalu muat di input GitHub Actions."""
+    if not icon_png_path or not icon_png_path.exists():
+        return ""
+
+    raw_bytes = icon_png_path.read_bytes()
+    if len(raw_bytes) <= max_raw_bytes:
+        return base64.b64encode(raw_bytes).decode("ascii")
+
+    try:
+        with Image.open(icon_png_path) as img:
+            img = ImageOps.exif_transpose(img).convert("RGBA")
+            for dim in (256, 192, 128):
+                resized = img.copy()
+                resized.thumbnail((dim, dim), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                resized.save(buf, format="PNG", optimize=True)
+                data = buf.getvalue()
+                if len(data) <= max_raw_bytes:
+                    return base64.b64encode(data).decode("ascii")
+
+            # Fallback terakhir: JPEG kualitas 85 agar pasti muat di batas 64KB payload GitHub
+            rgb = img.convert("RGB")
+            rgb.thumbnail((192, 192), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=85, optimize=True)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception as exc:
+        logger.warning("Gagal mengompres logo untuk remote build: %s", exc)
+        return ""
 
 
 class RemoteIOSBuilder:
@@ -81,12 +116,7 @@ class RemoteIOSBuilder:
                 ),
             )
 
-        icon_b64 = ""
-        if icon_png_path and icon_png_path.exists():
-            raw_bytes = icon_png_path.read_bytes()
-            # Batas payload input workflow_dispatch GitHub ~64KB
-            if len(raw_bytes) <= 42_000:
-                icon_b64 = base64.b64encode(raw_bytes).decode("ascii")
+        icon_b64 = _encode_icon_for_dispatch(icon_png_path)
 
         dispatch_url = (
             f"{self.API_BASE}/repos/{self.github_repository}"
@@ -128,10 +158,9 @@ class RemoteIOSBuilder:
                 if not run_id:
                     return RemoteIOSBuildResult(
                         success=False,
-                        error_message="Workflow run tidak ditemukan pada GitHub Actions.",
+                        error_message="Workflow run baru tidak ditemukan pada GitHub Actions.",
                     )
 
-                # Polling hingga selesai atau timeout
                 deadline = started_at + self.timeout_seconds
                 conclusion = None
                 while time.time() < deadline:
@@ -149,11 +178,12 @@ class RemoteIOSBuilder:
                         break
 
                 if conclusion != "success":
+                    extra = f"\nDetail log: {run_url}" if run_url else ""
                     return RemoteIOSBuildResult(
                         success=False,
                         run_url=run_url,
                         error_message=(
-                            f"Build iOS di macOS runner tidak berhasil (status: {conclusion or 'timeout'})."
+                            f"Build iOS di macOS runner tidak berhasil (status: {conclusion or 'timeout'}).{extra}"
                         ),
                     )
 
@@ -182,6 +212,14 @@ class RemoteIOSBuilder:
                 error_message="Gagal terhubung ke layanan remote build GitHub Actions.",
             )
 
+    @staticmethod
+    def _parse_github_iso(ts: str) -> float:
+        try:
+            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            return dt.astimezone(timezone.utc).timestamp()
+        except Exception:
+            return 0.0
+
     async def _find_triggered_run(
         self,
         client: httpx.AsyncClient,
@@ -192,7 +230,7 @@ class RemoteIOSBuilder:
             f"{self.API_BASE}/repos/{self.github_repository}"
             f"/actions/workflows/{self.workflow_file}/runs"
         )
-        for _ in range(12):
+        for _ in range(18):
             await asyncio.sleep(5)
             resp = await client.get(
                 runs_url,
@@ -201,15 +239,15 @@ class RemoteIOSBuilder:
             )
             if resp.status_code != 200:
                 continue
-            for run in resp.json().get("workflow_runs", []):
+            runs = resp.json().get("workflow_runs", [])
+            for run in runs:
                 display = run.get("display_title", "") or ""
                 if build_uuid in display:
                     return int(run["id"]), run.get("html_url", "")
-            # Fallback: ambil run terbaru yang muncul setelah dispatch
-            runs = resp.json().get("workflow_runs", [])
-            if runs:
-                latest = runs[0]
-                return int(latest["id"]), latest.get("html_url", "")
+            for run in runs:
+                created_ts = self._parse_github_iso(run.get("created_at", ""))
+                if created_ts >= (started_at - 10):
+                    return int(run["id"]), run.get("html_url", "")
         return None, ""
 
     async def _download_ipa_artifact(
