@@ -54,7 +54,7 @@ run-name: "iOS IPA Build [${{ inputs.build_uuid }}] - ${{ inputs.app_name }}"
 
 jobs:
   build-ios:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 25
 
     steps:
