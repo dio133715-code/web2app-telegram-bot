@@ -1,0 +1,223 @@
+name: Build iOS IPA (Web2App Remote Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_uuid:
+        description: "ID unik build dari Web2App Bot"
+        required: true
+        type: string
+      website_url:
+        description: "URL website tujuan"
+        required: true
+        type: string
+      app_name:
+        description: "Nama aplikasi iOS"
+        required: true
+        type: string
+      bundle_identifier:
+        description: "Bundle identifier iOS (com.example.app)"
+        required: true
+        type: string
+      splash_color:
+        description: "Warna splash screen (#RRGGBB)"
+        required: false
+        default: "#0F172A"
+        type: string
+      orientation:
+        description: "Orientasi layar (portrait, landscape, auto)"
+        required: false
+        default: "portrait"
+        type: string
+      js_enabled:
+        description: "Aktifkan JavaScript (true/false)"
+        required: false
+        default: "true"
+        type: string
+      pull_to_refresh:
+        description: "Aktifkan pull-to-refresh (true/false)"
+        required: false
+        default: "true"
+        type: string
+      output_filename:
+        description: "Nama file IPA output"
+        required: false
+        default: "Web2App.ipa"
+        type: string
+      icon_base64:
+        description: "Logo PNG opsional dalam format base64"
+        required: false
+        default: ""
+        type: string
+
+run-name: "iOS IPA Build [${{ inputs.build_uuid }}] - ${{ inputs.app_name }}"
+
+jobs:
+  build-ios:
+    runs-on: macos-14
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies (Pillow & XcodeGen)
+        run: |
+          python3 -m pip install --upgrade pip Pillow
+          brew install xcodegen
+
+      - name: Siapkan project iOS dan ikon aplikasi
+        env:
+          BUILD_UUID: ${{ inputs.build_uuid }}
+          WEBSITE_URL: ${{ inputs.website_url }}
+          APP_NAME: ${{ inputs.app_name }}
+          BUNDLE_ID: ${{ inputs.bundle_identifier }}
+          SPLASH_COLOR: ${{ inputs.splash_color }}
+          ORIENTATION: ${{ inputs.orientation }}
+          JS_ENABLED: ${{ inputs.js_enabled }}
+          PULL_TO_REFRESH: ${{ inputs.pull_to_refresh }}
+          ICON_BASE64: ${{ inputs.icon_base64 }}
+        run: |
+          python3 - << 'PYEOF'
+          import base64, os
+          from pathlib import Path
+          from services.ios_builder import IOSBuilder, IOSBuildRequest
+
+          work_dir = Path("build_ios_work")
+          work_dir.mkdir(parents=True, exist_ok=True)
+
+          logo_path = None
+          icon_b64 = os.environ.get("ICON_BASE64", "").strip()
+          if icon_b64:
+              logo_path = work_dir / "custom_logo.png"
+              logo_path.write_bytes(base64.b64decode(icon_b64))
+
+          builder = IOSBuilder(Path("templates/ios"))
+          req = IOSBuildRequest(
+              telegram_id=0,
+              build_uuid=os.environ["BUILD_UUID"],
+              website_url=os.environ["WEBSITE_URL"],
+              app_name=os.environ["APP_NAME"],
+              bundle_identifier=os.environ["BUNDLE_ID"],
+              output_filename="app.ipa",
+              splash_color=os.environ.get("SPLASH_COLOR", "#0F172A"),
+              orientation=os.environ.get("ORIENTATION", "portrait"),
+              js_enabled=os.environ.get("JS_ENABLED", "true").lower() == "true",
+              pull_to_refresh=os.environ.get("PULL_TO_REFRESH", "true").lower() == "true",
+              logo_path=logo_path,
+          )
+          project_dir = builder.prepare_project(work_dir, req)
+          print(f"iOS project prepared at: {project_dir}")
+          PYEOF
+
+      - name: Generate Xcode project dengan XcodeGen
+        working-directory: build_ios_work/ios_project
+        run: xcodegen generate
+
+      - name: Konfigurasi Apple Developer Signing (jika Secrets tersedia)
+        id: signing
+        env:
+          APPLE_CERT_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISION_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEYCHAIN_PASS: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          if [[ -n "$APPLE_CERT_BASE64" && -n "$APPLE_PROVISION_BASE64" && -n "$APPLE_TEAM_ID" ]]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            CERT_PATH="$RUNNER_TEMP/certificate.p12"
+            PP_PATH="$RUNNER_TEMP/profile.mobileprovision"
+
+            echo -n "$APPLE_CERT_BASE64" | base64 --decode -o "$CERT_PATH"
+            echo -n "$APPLE_PROVISION_BASE64" | base64 --decode -o "$PP_PATH"
+
+            security create-keychain -p "${KEYCHAIN_PASS:-temp_pass}" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "${KEYCHAIN_PASS:-temp_pass}" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+            mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+            cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/web2app.mobileprovision
+            echo "Signing certificate & provisioning profile dikonfigurasi."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Secrets Apple Developer belum dikonfigurasi; akan menghasilkan Unsigned IPA."
+          fi
+
+      - name: Build & Export Signed IPA (jika sertifikat tersedia)
+        if: steps.signing.outputs.signed == 'true'
+        working-directory: build_ios_work/ios_project
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          EXPORT_METHOD: ${{ secrets.APPLE_EXPORT_METHOD }}
+          OUTPUT_FILENAME: ${{ inputs.output_filename }}
+        run: |
+          xcodebuild archive \
+            -project Web2AppIOS.xcodeproj \
+            -scheme Web2AppIOS \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Web2AppIOS.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic
+
+          cat <<EOF > "$RUNNER_TEMP/ExportOptions.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>method</key>
+              <string>${EXPORT_METHOD:-ad-hoc}</string>
+              <key>teamID</key>
+              <string>${APPLE_TEAM_ID}</string>
+              <key>signingStyle</key>
+              <string>automatic</string>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Web2AppIOS.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export"
+
+          mkdir -p "$RUNNER_TEMP/final_ipa"
+          IPA_SRC=$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)
+          cp "$IPA_SRC" "$RUNNER_TEMP/final_ipa/${OUTPUT_FILENAME}"
+
+      - name: Build & Package Unsigned IPA (jika sertifikat belum tersedia)
+        if: steps.signing.outputs.signed == 'false'
+        working-directory: build_ios_work/ios_project
+        env:
+          OUTPUT_FILENAME: ${{ inputs.output_filename }}
+        run: |
+          xcodebuild build \
+            -project Web2AppIOS.xcodeproj \
+            -scheme Web2AppIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+          mkdir -p "$RUNNER_TEMP/unsigned_pkg/Payload"
+          APP_PATH=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -name "*.app" -maxdepth 2 | head -n 1)
+          cp -R "$APP_PATH" "$RUNNER_TEMP/unsigned_pkg/Payload/"
+
+          mkdir -p "$RUNNER_TEMP/final_ipa"
+          (cd "$RUNNER_TEMP/unsigned_pkg" && zip -r "$RUNNER_TEMP/final_ipa/${OUTPUT_FILENAME}" Payload)
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa-${{ inputs.build_uuid }}
+          path: ${{ runner.temp }}/final_ipa/*.ipa
+          retention-days: 3
